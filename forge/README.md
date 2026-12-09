@@ -12,3 +12,6 @@ Hatırlatmalar `.ics` dosyası ile Apple Takvim’e aktarılır. Web Push altyap
 
 `index.html`, `sw.js` ve `app.js` sürüm numaralarını birlikte değiştir. Service Worker tüm yeni paketi başarıyla önbelleğe almadan eskiyi kaldırmaz. Yerel kayıt anahtarlarını değiştirme.
 
+## Sürüm 1.1.0
+
+Vardiyaya göre günlük plan, 5/15 dakika seçeneği, rehberli set ve mola sayacı, son 7 gün özeti ve 1/7/14/30. gün ses karşılaştırması eklendi. Seans kayıtları eski yerel görev anahtarını kullanmaya devam eder. Süreler yaklaşıktır; dinlenmeyi ve egzersiz tekniğini süre uğruna kısaltma.

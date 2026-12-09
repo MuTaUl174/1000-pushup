@@ -1,22 +1,153 @@
 'use strict';
-const V='1.0.0', KEY='forge.30.v1', D=86400000;
+
+const SHIFTS={
+ sabah:{name:'Sabah vardiyası',tip:'Kuvveti iş çıkışına bırak. Yorgunsan kısa plan, akşam da erken bir uyku hazırlığı.',mode:'kisa'},
+ aksam:{name:'Akşam vardiyası',tip:'Uygunsa antrenmanı işe gitmeden yap. Geç çıkıştan sonra kuvvet zorunlu değil.',mode:'standart'},
+ izin:{name:'İzin günü',tip:'En dinç olduğun saatte başla. Dinlenme gününü telafi antrenmanına çevirme.',mode:'standart'},
+ bos:{name:'Henüz seçilmedi',tip:'Vardiyanı seç, FORGE bugüne uygun bir plan önersin.',mode:'kisa'}
+};
+const MODES={kisa:'5 dakikalık plan',standart:'15 dakikalık plan'};
+const MILE=[1,7,14,30];
+const fixedText='Bugün bir adım attım. Bir sonraki adımımı biliyorum. Hızlanmadan, kelimeleri açık ve rahat söylüyorum.';
+function coachRead(z){
+ if(!z||typeof z!=='object'||!Object.hasOwn(SHIFTS,String(z.shift??'bos'))||!Object.hasOwn(MODES,z.mode)||!Array.isArray(z.steps))return null;
+ const steps=z.steps.filter(q=>q&&Object.hasOwn(MOVES,q.k)&&Number.isInteger(q.set)&&q.set>=1&&q.set<=3).slice(0,12).map(q=>({k:q.k,set:q.set,res:q.res==='skip'?'skip':q.res==='done'?'done':null,value:num(q.value,0,200)??0}));
+ if(!steps.length)return null;
+ return {shift:z.shift,mode:z.mode,steps,start:Number.isFinite(z.start)?z.start:Date.now(),end:Number.isFinite(z.end)?z.end:null,
+  rest:Number.isFinite(z.rest)?z.rest:0,walk:z.walk===true,partial:z.partial===true};
+}
+function dayCoach(d){
+ const l=log(d),p=program(d),sh=l.shift??s.weekShift?.[new Date(asUTC(d)).getUTCDay()]??'bos';
+ const advise=s.light||(l.sleep!==null&&l.sleep<6)||l.tired==='yorgun'||sh==='sabah'||sh==='bos'?'kisa':'standart';
+ const mode=l.coach?.mode??(l.coachMode&&Object.hasOwn(MODES,l.coachMode)?l.coachMode:advise);
+ return {sh,p,mode,advise,profile:SHIFTS[sh]??SHIFTS.bos};
+}
+function coachSummaryCard(d){
+ const q=dayCoach(d),l=log(d),active=validRun(d);
+ return '<div class="panel coachbox"><div class="between"><div><div class="eyebrow">BUGÜNÜN KOÇU</div><h2>'+q.profile.name+'</h2></div>'+tag(q.mode==='kisa'?'≈5 dk':'≈15 dk','gold')+'</div><p class="dim small">'+q.profile.tip+'</p><div class="row wrap coachactions"><a class="btn primary" href="'+href(l.coach&&!l.coach.end?'antrenman':'koc',d)+'">'+(l.coach&&!l.coach.end?'Seansa dön':active?'Bugünkü planı aç':'Planı gör')+'</a></div></div>'
+}
+function coachHome(d){
+ const q=dayCoach(d),l=log(d),p=q.p;
+ let ph=p.weights?(p.light?'Düşük yükte hareket':'Kuvvet çalışması'):'Aktif toparlanma';
+ if(l.sleep!==null&&l.sleep<4) ph='Dinlenme veya çok hafif yürüyüş';
+ const opt=(o,n)=>Object.entries(o).map(([v,a])=>'<option value="'+v+'" '+(v===n?'selected':'')+'>'+(a.name??a)+'</option>').join('');
+ const locked=l.coach!==null&&l.coach!==undefined;
+ return back('/','Bugün')+intro('VARDİYAYA GÖRE','Bugünün koçu',fdate(d)+' • '+q.profile.tip)+
+ '<form data-form="coachprefs" data-day="'+d+'" class="panel stack"><div class="fields"><label><span class="hint">Bugünkü vardiya</span><select name="shift">'+opt(SHIFTS,q.sh)+'</select></label><label><span class="hint">Ayırabileceğin süre</span><select name="mode">'+opt(MODES,q.mode)+'</select></label></div><p id="coach-suggest" class="small dim">Öneri: '+MODES[q.advise]+'. '+(locked?'Başlanan seansın hareketleri değişmez.':'İstersen süreni kendin seç.')+'</p><button '+(!validRun(d)||locked?'disabled':'')+'>Planı kaydet</button></form>'+
+ section('Bugünkü adımlar','<div class="stack">'+panel(ph,'<p class="dim">'+(q.mode==='kisa'?'Kısa sürüm: en azıyla başla. Hareket kötüleşirse bırak.':'Standart sürüm: ısın, kontrollü setler yap, gerekiyorsa süreyi uzat.')+'</p><a class="btn primary" href="'+href('antrenman',d)+'">'+(l.coach?.end?'Seans özetini gör':l.coach?'Seansa dön':'Antrenmanı aç')+'</a>')+
+ panel('Ses • '+p.voice[0],'<p class="dim">'+(q.mode==='kisa'?'Bir dakika rahat çalışmak da yeterli.':'Rehberdeki ses çalışmasını doğal tonunda yap.')+'</p><a class="btn" href="'+href('ses',d)+'">Ses pratiğine git</a>')+
+ panel('Günün küçük görevi','<p>'+p.comm+'</p><a class="btn" href="'+href('karakter',d)+'">İletişim pratiğine git</a>')+'</div>')+
+ '<p class="section dim small">Kaçan görevleri yeni güne taşımıyorum. Geçmiş kayıtlar Program’da durur.</p>';
+}
+function startCoach(d,m){
+ if(!validRun(d)||!Object.hasOwn(MODES,m))return false;
+ const l=setlog(d),q=dayCoach(d);if(l.coach)return false;
+ const walk=!q.p.weights||(l.sleep!==null&&l.sleep<4);
+ const light=q.p.light, n=m==='kisa'||light?1:2;
+ const a=walk?['walk']:m==='kisa'||light?q.p.moves.slice(0,2):q.p.moves;
+ const steps=a.flatMap(k=>Array.from({length:n},(_,i)=>({k,set:i+1,value:0,res:null})));
+ l.coach={shift:q.sh,mode:m,steps,start:Date.now(),end:null,rest:0,walk,partial:false};
+ return save()
+}
+function exerciseSession(d){
+ const l=log(d),q=dayCoach(d),w=l.coach;
+ const title=back('/koc/'+d,'Bugünün koçu')+intro('ADIM ADIM • '+fdate(d),'Antrenman',w?MODES[w.mode]:'Hazır hissettiğinde başla. Ağrı veya baş dönmesinde dur.');
+ if(!w) return title+panel('Başlamadan önce','<p class="dim">Kısa planı hafif ısınmayla başlat. Standart kuvvet seansı öncesinde 3–5 dakika rahatça ısın. Set sırasında tekniğin bozulmaya başlarsa bırak.</p><div class="row wrap coachactions"><button class="primary" data-action="coach-start" data-mode="'+q.mode+'" data-day="'+d+'" '+(!validRun(d)?'disabled':'')+'>'+MODES[q.mode]+'ı başlat</button><a class="btn" href="'+href('koc',d)+'">Süreyi değiştir</a></div>');
+ const done=w.steps.filter(x=>x.res==='done'),i=w.steps.findIndex(x=>!x.res);
+ if(w.end||i===-1){
+  const pp=done.filter(x=>x.k==='push').reduce((n,x)=>n+x.value,0);
+  return title+panel(w.partial?'Seans burada bitti':'Seans tamamlandı','<p><b>'+done.length+'</b> / '+w.steps.length+' adım • Şınav setlerinden <b>'+pp+'</b> tekrar günlüğe kaydedildi.</p><p class="small dim">Atlanan adımlar spor görevini otomatik tamamlamaz.</p><div class="row wrap coachactions"><a class="btn primary" href="'+href('spor',d)+'">Spor kaydını aç</a><a class="btn" href="#/ilerleme">İlerlemeyi gör</a></div>')
+ }
+ const set=w.steps[i],mov=MOVES[set.k],wait=Math.max(0,Math.ceil((w.rest-Date.now())/1000)), timed=['walk','plank'].includes(set.k);
+ const mode=w.mode==='kisa';
+ return title+
+ (wait>0?'<section class="panel restbox"><div class="eyebrow">SET ARASI</div><h2 id="coach-count" aria-live="off">'+pad(Math.floor(wait/60))+':'+pad(wait%60)+'</h2><p class="dim small">Hazır olmadan başlamak zorunda değilsin.</p><button data-action="coach-rest" data-day="'+d+'">Dinlenmeyi bitir</button></section>':'')+
+ '<section class="panel section" id="coach-step"><div class="between"><div><div class="eyebrow">ADIM '+(i+1)+' / '+w.steps.length+'</div><h2>'+mov[0]+'</h2></div>'+tag('Set '+set.set)+'</div><p class="dim small">'+mov[3]+'</p><p class="warn small">'+mov[7]+'</p>'+draw(mov[8])+
+ '<form class="stack coachactions" data-form="coachset" data-day="'+d+'"><label><span class="hint">'+(set.k==='walk'?'Yürüdüğün dakika':set.k==='plank'?'Yaptığın saniye':'Yaptığın tekrar'+(['lunge','dead'].includes(set.k)?' (her taraf)':''))+'</span><input aria-label="Yapılan miktar" name="value" type="number" inputmode="numeric" min="1" max="'+(set.k==='walk'?60:set.k==='plank'?180:100)+'" step="1" value="'+(set.k==='walk'?(mode?5:12):set.k==='plank'?15:mode?5:8)+'" required></label>'+
+ '<div class="row wrap"><button type="submit" class="primary" '+(wait?'disabled':'')+'>Seti kaydet</button><button type="button" class="plain" data-action="coach-skip" data-day="'+d+'" '+(wait?'disabled':'')+'>Bu seti atla</button><a class="btn plain" href="'+href('egzersiz',set.k+'/'+d)+'">Teknik</a></div></form></section>'+
+ '<div class="section"><button class="plain" data-action="coach-end" data-day="'+d+'">Seansı burada bitir</button></div>'
+}
+function endCoach(d,w){
+ const l=setlog(d);
+ w.end=Date.now();w.rest=0;w.partial=w.steps.some(x=>x.res!=='done');
+ if(!w.partial)l.done.spor=true;
+}
+function applySet(d,v){
+ if(!validRun(d))return;
+ const l=setlog(d),w=l.coach;
+ if(!w||w.end||w.rest>Date.now())return;
+ const z=w.steps.find(x=>!x.res);if(!z)return;
+ const max=z.k==='walk'?60:z.k==='plank'?180:100;
+ if(v!==null&&(!Number.isInteger(v)||v<1||v>max))return;
+ z.res=v===null?'skip':'done';z.value=v??0;
+ if(v!==null&&z.k==='push')l.push=Math.min(5000,l.push+v);
+ if(w.steps.filter(x=>x.k===z.k).every(x=>x.res==='done'))l.moves[z.k]=true;
+ if(w.steps.every(x=>x.res))endCoach(d,w);
+ else w.rest=v===null?0:Date.now()+(w.mode==='kisa'?45:60)*1000;
+ save();render();if(v!==null)notify(z.k==='push'?'Set kaydedildi, şınav sayacına eklendi.':'Set kaydedildi.')
+}
+function coachWeek(){
+ const list=Array.from({length:7},(_,i)=>plus(local(),-i)).map(d=>({d,l:log(d)}));
+ const runs=list.filter(x=>x.l.coach).map(x=>x.l.coach), completer=runs.filter(w=>w.end&&!w.partial).length;
+ const rows=Object.entries(MODES).map(([id,t])=>{
+   const a=runs.filter(w=>w.mode===id), b=a.filter(w=>w.end&&!w.partial).length;return [t,b,a.length];
+ });
+ const sr=Object.entries(SHIFTS).filter(([id])=>id!=='bos').flatMap(([id,sh])=>{
+   const aa=runs.filter(w=>w.shift===id),b=aa.filter(w=>w.end&&!w.partial).length;
+   return aa.length?[sh.name+': '+b+'/'+aa.length+' seans tamamlandı.']:[]
+ });
+ const cmp=rows.every(r=>r[2]>=2)?(rows[0][1]/rows[0][2]>rows[1][1]/rows[1][2]?'Bu hafta kısa seansları daha sık tamamladın.':rows[0][1]/rows[0][2]<rows[1][1]/rows[1][2]?'Bu hafta standart seansları daha sık tamamladın.':'Bu hafta iki sürenin bitirme oranı aynı.'):'İki süreyi kıyaslamak için her birinden en az iki seans kaydet.';
+ const restDays=list.filter(x=>x.l.sleep!==null&&x.l.sleep<6).length;
+ return section('Son 7 gün • Koç özeti',panel('Sana ne uydu?',runs.length?'<p>'+cmp+'</p><p class="dim small">Başlanan seans: '+runs.length+' • Tamamlanan: '+completer+'</p><ul class="list small">'+rows.map(([t,b,a])=>'<li>'+t+': '+b+'/'+a+'</li>').join('')+sr.map(x=>'<li>'+x+'</li>').join('')+'</ul>'+(restDays?'<p class="dim small">6 saatin altında uyku girişi yaptığın '+restDays+' gün var. Böyle günlerde kısa plan veya dinlenme daha uygun olabilir.</p>':''):'<p class="dim">Henüz rehberli seans yok. Bir seans başlattığında tamamladığın süreleri ve vardiyaları burada görürsün.</p>'));
+}
+function coachSettings(){
+ const active=s.weekShift??{};
+ return section('Haftalık vardiya şablonu','<form data-form="coachweek" class="panel stack"><p class="dim small">Günlük vardiyayı seçmezsen bu şablon kullanılır. İstediğin gün için koç ekranından üstüne yazabilirsin.</p><div class="fields">'+unit.map((x,i)=>'<label><span class="hint">'+x+'</span><select aria-label="'+x+' vardiya" name="w'+i+'">'+Object.entries(SHIFTS).map(([k,a])=>'<option value="'+k+'" '+((active[i]??'bos')===k?'selected':'')+'>'+a.name+'</option>').join('')+'</select></label>').join('')+'</div><button>Vardiya şablonunu kaydet</button></form>');
+}
+let coachTimer;
+function coachRefresh(d){
+ clearInterval(coachTimer);
+ if(!$('#coach-count'))return;
+ const controller=()=>{
+  const el=$('#coach-count');if(!el){clearInterval(coachTimer);return}
+  const rest=log(d).coach?.rest??0,left=Math.max(0,Math.ceil((rest-Date.now())/1000));
+  if(!left){clearInterval(coachTimer);render();notify('Dinlenme tamam. Hazır olduğunda sonraki sete başla.')}
+  else el.textContent=pad(Math.floor(left/60))+':'+pad(left%60);
+ };
+ coachTimer=setInterval(controller,250);
+}
+function comparison(){
+ return '<section class="panel section"><h2>Ses kıyası</h2><p class="dim small">1, 7, 14 ve 30. günlerde aynı metni, aynı mikrofon uzaklığında, doğal sesinle kaydet. Yalnızca anlaşılabilirliği, rahatlığı ve temponu karşılaştır.</p><p>“'+fixedText+'”</p><div id="voice-compare" class="stack coachactions"></div></section>';
+}
+
+function renderCompare(items){
+ const box=$('#voice-compare');if(!box)return;
+ box.innerHTML=MILE.map(n=>{
+  const d=plus(s.start,n-1), r=items.filter(x=>x.date===d&&x.reference===true).at(-1);
+  if(!r)return '<div class="voice-milestone"><b>'+n+'. gün</b><span class="dim small">'+(d>local()?'Henüz gelmedi':'Kıyas kaydı yok')+'</span></div>';
+  const url=URL.createObjectURL(r.blob);mediaUrls.push(url);
+  return '<div class="voice-milestone"><b>'+n+'. gün</b><audio aria-label="'+n+'. gün kıyas kaydı" controls preload="metadata" src="'+url+'"></audio></div>';
+ }).join('')
+}
+
+const V='1.1.0', KEY='forge.30.v1', D=86400000;
 const $=s=>document.querySelector(s), pad=n=>String(n).padStart(2,'0'), local=(d=new Date())=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const asUTC=s=>Date.parse(s+'T00:00:00Z'), plus=(s,n)=>new Date(asUTC(s)+n*D).toISOString().slice(0,10), fdate=s=>new Intl.DateTimeFormat('tr-TR',{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'}).format(asUTC(s));
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v)), pct=(a,b)=>Math.round(100*a/(b||1));
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const CAT=Object.fromEntries(CATEGORY.map(a=>[a[0],a]));
-const clean=()=>({start:local(),logs:{},reminders:[],light:false,kg:null});
+const clean=()=>({start:local(),logs:{},reminders:[],light:false,kg:null,weekShift:{}});
 const REM_TYPES=['Sabah rutini','Spor zamanı','Ses egzersizi','Akşam bakımı','Uyku hazırlığı','Günlük görevleri gözden geçir'];
 let s=clean(), dateSeen=local(), notifyId, mediaUrls=[];
 try{const saved=localStorage.getItem(KEY);if(saved)s=check(JSON.parse(saved));else {const old=localStorage.getItem('forge-30-v1');if(old)s=migrate(JSON.parse(old))??s;localStorage.setItem(KEY,JSON.stringify(s))}}catch{setTimeout(()=>notify('Cihaz depolamasına erişilemedi. Ayarlardan yedek al.'),250)}
 function check(o){
  if(!o||!validDate(o.start)||!o.logs||typeof o.logs!=='object'||Array.isArray(o.logs))throw Error('Yedek biçimi geçersiz.');
- const n={...clean(),start:o.start,light:o.light===true,kg:num(o.kg,35,250)};
+ const n={...clean(),start:o.start,light:o.light===true,kg:num(o.kg,35,250)};for(let i=0;i<7;i++)if(Object.hasOwn(SHIFTS,o.weekShift?.[i]))n.weekShift[i]=o.weekShift[i];
  for(const [d,z] of Object.entries(o.logs).slice(0,1000)){
   if(!validDate(d)||!z||typeof z!=='object')continue;
   const done={};for(const c of CATEGORY)if(z.done?.[c[0]]===true)done[c[0]]=true;
   const moves={};for(const k of Object.keys(MOVES))if(z.moves?.[k]===true)moves[k]=true;
-  n.logs[d]={done,moves,push:num(z.push,0,5000)??0,sleep:num(z.sleep,0,24),water:num(z.water,0,12),note:String(z.note??'').slice(0,3000),tired:['iyi','orta','yorgun'].includes(z.tired)?z.tired:'',voice:num(z.voice,0,120)};
+  n.logs[d]={done,moves,push:num(z.push,0,5000)??0,sleep:num(z.sleep,0,24),water:num(z.water,0,12),note:String(z.note??'').slice(0,3000),tired:['iyi','orta','yorgun'].includes(z.tired)?z.tired:'',voice:num(z.voice,0,120),shift:Object.hasOwn(SHIFTS,z.shift)?z.shift:null,coachMode:Object.hasOwn(MODES,z.coachMode)?z.coachMode:null,coach:coachRead(z.coach)};
  }
  n.reminders=Array.isArray(o.reminders)?o.reminders.filter(r=>r&&/^([01]\d|2[0-3]):[0-5]\d$/.test(r.time)&&REM_TYPES.includes(r.type)&&Array.isArray(r.days)).slice(0,50).map(r=>({type:r.type,time:r.time,days:r.days.filter(d=>Number.isInteger(d)&&d>=0&&d<=6)})).filter(r=>r.days.length):[];
  return n
@@ -61,7 +192,7 @@ const intro=(k,h,p)=>'<div class="intro"><div class="eyebrow">'+k+'</div><h1>'+h
 const metric=(a,b)=>'<div class="metric"><strong>'+a+'</strong><span>'+b+'</span></div>';
 const back=(link='/',text='Geri')=>'<a class="back" href="#'+link+'">‹ '+text+'</a>';
 const tracker=(cat,d)=>'<button data-action="toggle" data-id="'+cat+'" data-day="'+d+'" aria-pressed="'+Boolean(log(d).done[cat])+'" aria-label="'+esc(CAT[cat][1]+' '+(log(d).done[cat]?'işaretini kaldır':'tamamla'))+'" '+(!validRun(d)?'disabled':'')+'>'+ (log(d).done[cat]?ico('check'):ico('plus'))+'</button>';
-function nav(route){const group=CATEGORY.some(([k])=>k===route)||route==='egzersiz'?'alanlar':route;
+function nav(route){const group=CATEGORY.some(([k])=>k===route)||route==='egzersiz'?'alanlar':(route==='koc'||route==='antrenman'?'':route);
  $('#nav').innerHTML=[['','Bugün','home'],['program','Program','calendar'],['alanlar','Alanlar','grid'],['ilerleme','İlerleme','chart'],['ayarlar','Ayarlar','gear']].map(([r,n,i])=>'<a href="'+href(r)+'" '+(r===group?'aria-current="page"':'')+'>'+ico(i)+'<span>'+n+'</span></a>').join('')
 }
 function catGrid(){const t=totals();return '<div class="grid">'+CATEGORY.map(([k,n,sub,i])=>'<a class="tile" href="'+href(k)+'">'+ico(i)+'<h3>'+n+'</h3><p>'+sub+'</p><div class="track" style="--p:'+pct(t.cats[k]||0,30)+'%" aria-label="'+(t.cats[k]||0)+' / 30 gün"></div></a>').join('')+'</div>'}
@@ -71,7 +202,7 @@ function tasks(d){const p=program(d), titles=[p.light?(p.weights?'Hafif kuvvet g
 function home(){
  const d=local(), active=clamp(day(d),1,30), p=program(d), t=totals(), c=counts(d), pr=pct(t.total,180);
  return '<div class="hero"><div><div class="date">'+fdate(d)+'</div><div class="eyebrow">GÜN '+pad(active)+' / 30 • '+PHASES[p.ph]+'</div><h1>Kendini yeniden inşa et.</h1><p class="dim">'+(day(d)>30?'30 gün tamamlandı. Kayıtların ilerleme ekranında.':day(d)<1?'Programın '+fdate(s.start)+' tarihinde başlıyor.':'Bugünün işi, yarının gücü.')+'</p></div><div class="ring" style="--p:'+pr+'%" aria-label="Genel ilerleme yüzde '+pr+'"><span>%'+pr+'<small>GENEL</small></span></div></div><div class="numbers">'+metric(c+'/6','Bugünkü görev')+metric(t.streak,'Tam gün serisi')+metric(t.push,'Toplam şınav')+'</div>'+
- (p.light?'<div class="section callout small">Hafif gün etkin. Setleri azalt ve nefesini zorlayacak tempodan kaçın.</div>':'')+
+ '<div class="section">'+coachSummaryCard(d)+'</div>'+ (p.light?'<div class="section callout small">Hafif gün etkin. Setleri azalt ve nefesini zorlayacak tempodan kaçın.</div>':'')+
  section('Bugünün planı',tasks(d),'<a class="chip" href="#/program">30 gün ›</a>')+
  section('İki not', '<div class="quote-grid"><blockquote class="quote" style="margin:0"><span class="eyebrow">DİSİPLİN</span>'+p.quote[0]+'</blockquote><blockquote class="quote" style="margin:0"><span class="eyebrow">KARAKTER</span>'+p.quote[1]+'</blockquote></div>')+
  section('Gelişim alanları',catGrid());
@@ -92,7 +223,7 @@ function dose(k,p){if(k==='walk')return p.light?'5–10 dk rahat tempo':'10–20
 function sport(d,p){
  return panel(p.weights?'Bugünün kuvvet çalışması':'Bugün aktif toparlanma','<p class="dim">'+(p.light?'Yorgunluk modu: yükü azalt. Hareket bozulursa dur; çok uykusuzsan yürüyüş veya dinlenme daha iyi.':p.weights?'3–5 dakika hafif hareketle ısın. Seti, düzgün yapabileceğin 2–3 tekrar daha varken bitir.':'Bugün ağır set yok. Rahat yürüyüş veya dinlenme yeterli.')+'</p>')+
  section('Hareketler','<div class="stack">'+p.moves.map(k=>moveLink(k,p,d)).join('')+'</div>')+
- '<form class="panel section" data-form="push" data-day="'+d+'"><h2>Şınav sayacı</h2><p class="dim small">Bugünün toplamı: <strong>'+log(d).push+'</strong>. Program tamamlanınca otomatik eklenmez; yaptığın kadarını gir.</p><div class="row wrap"><label><span class="hint">Bugüne ekle</span><input aria-label="Eklenecek şınav" name="n" type="number" min="1" max="500" step="1" value="10" inputmode="numeric" required></label><button type="submit" class="primary" '+(!validRun(d)?'disabled':'')+'>Ekle</button><button type="button" class="plain" data-action="pushminus" data-day="'+d+'" '+(!validRun(d)?'disabled':'')+'>−1</button></div></form>'+
+ '<form class="panel section" data-form="push" data-day="'+d+'"><h2>Şınav sayacı</h2><p class="dim small">Bugünün toplamı: <strong>'+log(d).push+'</strong>. Rehberli seansta kaydedilen şınavlar burada görünür. Yalnızca henüz kaydetmediğin tekrarları ekle.</p><div class="row wrap"><label><span class="hint">Bugüne ekle</span><input aria-label="Eklenecek şınav" name="n" type="number" min="1" max="500" step="1" value="10" inputmode="numeric" required></label><button type="submit" class="primary" '+(!validRun(d)?'disabled':'')+'>Ekle</button><button type="button" class="plain" data-action="pushminus" data-day="'+d+'" '+(!validRun(d)?'disabled':'')+'>−1</button></div></form>'+
  '<details class="section"><summary>Tüm hareket rehberi</summary><div class="stack">'+Object.keys(MOVES).map(k=>moveLink(k,p,d)).join('')+'</div></details>'
 }
 function moveLink(k,p,d){return '<a class="panel between" href="'+href('egzersiz',k+'/'+d)+'"><div><h3>'+MOVES[k][0]+(log(d).moves[k]?' ✓':'')+'</h3><p class="dim small">'+dose(k,p)+'</p></div>'+ico('arrow')+'</a>'}
@@ -133,7 +264,7 @@ function voice(d,p){
  const v=p.voice,l=log(d);
  return panel(v[0],'<p class="dim">'+v[1]+'</p><p>'+v[2]+'</p><p>'+tag(v[3]+' dakika','gold')+'</p><p class="warn">Doğal konuşma aralığında kal. Ağrı veya kısıklık olursa dur. Daha kalın bir ses için boğazı sıkma; amaç rahat ve net konuşmak.</p>')+
  '<form class="panel section" data-form="voice" data-day="'+d+'"><h2>Ses süresini kaydet</h2><div class="row wrap"><label><span class="hint">Dakika</span><input type="number" name="minutes" min="0" max="120" value="'+(l.voice??v[3])+'" required></label><button '+(!validRun(d)?'disabled':'')+'>Kaydet</button></div></form>'+
- '<section class="panel section"><h2>Ses günlüğü</h2><p class="dim small">İlk ve sonraki kayıtlarında aynı metni, aynı uzaklıktan oku. Kayıt yalnızca bu cihazda saklanır. Otomatik perde veya sağlık değerlendirmesi yapılmaz.</p><div class="row wrap"><button id="record" data-action="record" data-day="'+d+'">Mikrofonla kaydet</button><button id="stop" data-action="stop" disabled>Durdur ve sakla</button></div><p id="mic-status" class="small dim" role="status">En fazla 60 saniye.</p><div id="audio-list" class="stack"></div></section>'
+ '<section class="panel section"><h2>Ses günlüğü</h2><p class="dim small">İlk ve sonraki kayıtlarında aynı metni, aynı uzaklıktan oku. Kayıt yalnızca bu cihazda saklanır. Otomatik perde veya sağlık değerlendirmesi yapılmaz.</p><div class="row wrap"><button id="record" data-action="record" data-day="'+d+'">Mikrofonla kaydet</button><button id="stop" data-action="stop" disabled>Durdur ve sakla</button></div><p id="mic-status" class="small dim" role="status">En fazla 60 saniye.</p><div id="audio-list" class="stack"></div><label class="checkrow coachactions"><input id="reference-rec" type="checkbox" '+(MILE.includes(day(d))?'checked':'')+'> Bu kayıtta kıyas metnini okuyacağım</label><p class="dim small">“'+fixedText+'”</p></section>'+comparison()
 }
 function care(d,p){
  const tips=['Sıcak duş yerine ılık su kullan.','Yeni ürünü tek tek dene; cilt tepkisini gözlemle.','Sakal altında tahriş varsa agresif peeling yapma.','Dışarı çıkacaksan dudak koruyucunu da düşün.','Uyandıktan sonra şişkinlik fark edersen uyku ve tuz alışkanlıklarını gözden geçir.','Tarz seçerken yüz oranı ve saç dokusunu birlikte düşün.','Çeneyi ve dişleri sıkmadığını gün içinde kontrol et.'];
@@ -168,7 +299,7 @@ function progress(d){
  const notes=Array.from({length:30},(_,i)=>plus(s.start,i)).filter(x=>x<=local()&&log(x).note).reverse();
  return intro('KİŞİSEL KAYIT','İlerleme','Sayılar senin ritmini gösterir, performansın hakkında hüküm vermez.')+
  '<div class="numbers">'+metric(t.active,'Aktif gün')+metric(t.best,'En uzun seri')+metric(t.push,'Şınav')+metric(t.moves,'Tamamlanan hareket')+metric(t.voice+' dk','Ses çalışması')+metric(t.sleep,'Ortalama uyku')+'</div>'+
- section('Haftalık tamamlanma',panel('Görev yüzdesi',bars(week,i=>(i+1)+'. hf')))+
+ coachWeek()+section('Haftalık tamamlanma',panel('Görev yüzdesi',bars(week,i=>(i+1)+'. hf')))+
  section('Günlük tamamlanma','<div class="panel chart-scroll">'+bars(dayBars,i=>i+1)+'</div>')+
  section('30 günlük takvim',panel('Bir güne git',calendar(d)))+
  section('Alanlara göre',catGrid())+
@@ -179,7 +310,7 @@ function progress(d){
 function settings(){
  return intro('FORGE • '+V,'Ayarlar','Program ve kayıtlar bu cihazda. Hesap açman gerekmez.')+
  '<form class="panel" data-form="prefs"><h2>Program tercihleri</h2><div class="fields"><label><span class="hint">Başlama tarihi</span><input name="start" type="date" min="2000-01-01" max="2099-12-31" value="'+s.start+'" required></label><label><span class="hint">Ağırlık (kg, isteğe bağlı)</span><input name="kg" type="number" inputmode="decimal" min="35" max="250" step="0.1" value="'+(s.kg??'')+'"></label></div><label class="checkrow"><input type="checkbox" name="light" '+(s.light?'checked':'')+'> Hafif planı tercih et</label><p class="dim small">Başlangıcı değiştirince kayıtların takvim tarihleri korunur. Program aralığı dışına çıkan kayıtlar yedekte kalır.</p><button class="primary">Tercihleri kaydet</button></form>'+
- section('Vardiya hatırlatmaları','<form class="panel" data-form="reminder"><p class="dim">Günleri ve saati seç. Farklı vardiyalar için birden çok hatırlatma ekleyebilirsin.</p><div class="fields"><label><span class="hint">Hatırlatma</span><select name="type">'+REM_TYPES.map(x=>'<option>'+x+'</option>').join('')+'</select></label><label><span class="hint">Saat</span><input name="time" type="time" value="19:00" required></label></div><div class="iconlist">'+unit.map((x,i)=>'<label class="checkrow"><input name="days" value="'+i+'" type="checkbox" '+(i>0&&i<6?'checked':'')+'>'+x+'</label>').join('')+'</div><button>Ekle</button></form><div class="section stack">'+s.reminders.map((r,i)=>'<div class="panel between"><div><h3>'+esc(r.type)+' • '+r.time+'</h3><span class="small dim">'+r.days.map(d=>unit[d]).join(', ')+'</span></div><button aria-label="'+esc(r.type)+' hatırlatmasını kaldır" data-action="remove-rem" data-i="'+i+'">Sil</button></div>').join('')+'<button data-action="ics" '+(!s.reminders.length?'disabled':'')+'>Apple Takvim dosyasını indir</button><p class="dim small">Dosyayı açıp Apple Takvim’e ekle, etkinlik uyarısının açık olduğunu kontrol et. Uygulama kendi başına arka planda bildirim göndermez. Saatleri değiştirirsen eski etkinlikleri Takvim’den kaldır ve yenisini ekle.</p></div>')+
+ coachSettings()+section('Vardiya hatırlatmaları','<form class="panel" data-form="reminder"><p class="dim">Günleri ve saati seç. Farklı vardiyalar için birden çok hatırlatma ekleyebilirsin.</p><div class="fields"><label><span class="hint">Hatırlatma</span><select name="type">'+REM_TYPES.map(x=>'<option>'+x+'</option>').join('')+'</select></label><label><span class="hint">Saat</span><input name="time" type="time" value="19:00" required></label></div><div class="iconlist">'+unit.map((x,i)=>'<label class="checkrow"><input name="days" value="'+i+'" type="checkbox" '+(i>0&&i<6?'checked':'')+'>'+x+'</label>').join('')+'</div><button>Ekle</button></form><div class="section stack">'+s.reminders.map((r,i)=>'<div class="panel between"><div><h3>'+esc(r.type)+' • '+r.time+'</h3><span class="small dim">'+r.days.map(d=>unit[d]).join(', ')+'</span></div><button aria-label="'+esc(r.type)+' hatırlatmasını kaldır" data-action="remove-rem" data-i="'+i+'">Sil</button></div>').join('')+'<button data-action="ics" '+(!s.reminders.length?'disabled':'')+'>Apple Takvim dosyasını indir</button><p class="dim small">Dosyayı açıp Apple Takvim’e ekle, etkinlik uyarısının açık olduğunu kontrol et. Uygulama kendi başına arka planda bildirim göndermez. Saatleri değiştirirsen eski etkinlikleri Takvim’den kaldır ve yenisini ekle.</p></div>')+
  section('Yedek ve geri yükle','<div class="panel stack"><p class="dim small">Yedek, görevleri ve ayarları içerir. Fotoğraf ve sesleri de dahil etmeyi seçebilirsin. Dosya özel bilgiler içeriyorsa güvenli yerde sakla.</p><label class="checkrow"><input type="checkbox" id="include-media"> Fotoğraf ve sesleri de yedekle</label><button data-action="backup">JSON yedeği indir</button><label class="btn inline-file">JSON yedeğini aç<input type="file" id="restore" accept="application/json,.json" aria-label="Yedeği aç"></label></div>')+
  section('iPhone’a kur','<div class="panel"><p>Safari’de FORGE’u aç. <b>Paylaş → Ana Ekrana Ekle</b> yolunu izle. İlk çevrimiçi açılıştan sonra program çevrimdışı kullanılabilir.</p><p class="dim small" id="offline-state">Çevrimdışı durum kontrol ediliyor.</p><button data-action="update">Güncellemeyi denetle</button></div>')
 }
@@ -188,10 +319,10 @@ function render(navigation=false){
  const d=validDate(r[route==='egzersiz'?3:2])?r[route==='egzersiz'?3:2]:current;
  mediaUrls.forEach(x=>URL.revokeObjectURL(x));mediaUrls=[];
  if(route!=='ses'&&rec&&rec.state==='recording')rec.stop();
- const pages={ '':home,program:()=>plan(d),alanlar:()=>intro('ALTI GELİŞİM ALANI','Alanlar','Her alanın kendi günlük rehberi ve takibi var.')+catGrid(),ilerleme:()=>progress(d),ayarlar:settings,egzersiz:()=>exercise(r[2],d)};
+ const pages={ '':home,program:()=>plan(d),alanlar:()=>intro('ALTI GELİŞİM ALANI','Alanlar','Her alanın kendi günlük rehberi ve takibi var.')+catGrid(),ilerleme:()=>progress(d),ayarlar:settings,koc:()=>coachHome(d),antrenman:()=>exerciseSession(d),egzersiz:()=>exercise(r[2],d)};
  main().innerHTML=Object.hasOwn(CAT,route)?area(route,d):Object.hasOwn(pages,route)?pages[route]():intro('FORGE','Sayfa bulunamadı','Alt menüden devam et.');
  nav(route);if(navigation){window.scrollTo(0,0);main().focus({preventScroll:true})}
- if(route==='ses')renderMedia('audio');if(route==='ilerleme')renderMedia('photo');if(route==='ayarlar')offlineState();
+ if(route==='ses')renderMedia('audio');if(route==='ilerleme')renderMedia('photo');if(route==='ayarlar')offlineState();coachRefresh(d);
 }
 
 let dbp,rec=null,mic=null,recTimer,recordDay,reg=null;
@@ -203,6 +334,7 @@ const id=()=>globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random().toS
 async function renderMedia(kind){
  const el=$('#'+kind+'-list');if(!el)return;
  try{const a=(await getMedia()).filter(x=>x.kind===kind).sort((a,b)=>a.at-b.at);if(!el.isConnected)return;
+ if(kind==='audio')renderCompare(a);
  el.innerHTML=a.length?a.map((x,i)=>{const url=URL.createObjectURL(x.blob);mediaUrls.push(url);return '<div class="panel"><div class="small dim">'+(i===0?'İlk kayıt • ':'')+new Date(x.at).toLocaleDateString('tr-TR')+'</div>'+(kind==='audio'?'<audio controls preload="metadata" src="'+url+'"></audio>':'<img loading="lazy" src="'+url+'" alt="Özel ilerleme fotoğrafı '+(i+1)+'">')+'<button data-action="delete-media" data-id="'+esc(x.id)+'">Sil</button></div>'}).join(''):'<p class="dim small">Henüz kayıt yok.</p>'
  }catch{if(el.isConnected)el.textContent='Cihazda medya depolamaya erişilemedi.'}
 }
@@ -213,10 +345,10 @@ async function startRecord(b){
  try{
   mic=await navigator.mediaDevices.getUserMedia({audio:true});
   if(!b.isConnected){mic.getTracks().forEach(x=>x.stop());return}
-  recordDay=b.dataset.day;const stream=mic,chunks=[];rec=new MediaRecorder(stream);
+  recordDay=b.dataset.day;const reference=$('#reference-rec')?.checked===true;const stream=mic,chunks=[];rec=new MediaRecorder(stream);
   rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
   rec.onstop=async()=>{clearTimeout(recTimer);stream.getTracks().forEach(x=>x.stop());const mime=rec.mimeType||chunks[0]?.type||'audio/mp4';rec=null;mic=null;
-   try{if(chunks.length){await putMedia({id:id(),kind:'audio',at:Date.now(),date:recordDay,blob:new Blob(chunks,{type:mime})});notify('Ses kaydı bu cihazda saklandı.')}}catch{notify('Ses kaydı saklanamadı.')}
+   try{if(chunks.length){await putMedia({id:id(),kind:'audio',at:Date.now(),date:recordDay,reference,blob:new Blob(chunks,{type:mime})});notify('Ses kaydı bu cihazda saklandı.')}}catch{notify('Ses kaydı saklanamadı.')}
    if($('#record')){ $('#record').disabled=false;$('#stop').disabled=true;$('#mic-status').textContent='En fazla 60 saniye.';renderMedia('audio')}
   };
   rec.onerror=()=>{clearTimeout(recTimer);stream.getTracks().forEach(x=>x.stop());rec=null;mic=null;if($('#record')){$('#record').disabled=false;$('#stop').disabled=true}notify('Kayıt kesildi.')};
@@ -227,7 +359,7 @@ function download(name,type,content){const a=document.createElement('a'),url=URL
 const read64=b=>new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result);f.onerror=()=>no(f.error);f.readAsDataURL(b)});
 const allowedMedia=(kind,m)=>kind==='photo'?/^image\/(jpeg|png|heic|heif|webp|gif|avif)$/i.test(m):/^audio\/(mp4|mpeg|wav|webm|aac|ogg|x-m4a)(;.*)?$/i.test(m);
 async function backup(){
- try{const o={app:'FORGE',version:V,state:s};if($('#include-media')?.checked){o.media=[];for(const m of await getMedia())o.media.push({id:m.id,kind:m.kind,at:m.at,date:m.date,data:await read64(m.blob)});}
+ try{const o={app:'FORGE',version:V,state:s};if($('#include-media')?.checked){o.media=[];for(const m of await getMedia())o.media.push({id:m.id,kind:m.kind,at:m.at,date:m.date,reference:m.reference===true,data:await read64(m.blob)});}
  download('forge-yedek-'+local()+'.json','application/json',JSON.stringify(o));notify('Yedek dosyası hazır.')}catch{notify('Yedek oluşturulamadı.')}
 }
 function migrate(o){
@@ -246,7 +378,7 @@ async function restore(f){
     const match=m.data.match(/^data:([^,]+);base64,([A-Za-z0-9+/=]+)$/);
     if(!match||!allowedMedia(m.kind,match[1]))continue;
     const bytes=Uint8Array.from(atob(match[2]),c=>c.charCodeAt(0));
-    ok.push({id:m.id.slice(0,120),kind:m.kind,at:m.at,date:validDate(m.date)?m.date:local(),blob:new Blob([bytes],{type:match[1]})});
+    ok.push({id:m.id.slice(0,120),kind:m.kind,at:m.at,date:validDate(m.date)?m.date:local(),reference:m.reference===true,blob:new Blob([bytes],{type:match[1]})});
   }
   if(ok.length)try{await mediaOp('readwrite',store=>{for(const m of ok)store.put(m)})}catch{render();notify('Görevler geri yüklendi, medya depolamaya yazılamadı.');return}
   render();notify('Yedek geri yüklendi.');
@@ -276,6 +408,10 @@ document.addEventListener('click',async e=>{
  const b=e.target.closest('button[data-action]');if(!b||b.disabled)return;
  const {action,day:d,id:k,i}=b.dataset;
  switch(action){
+  case 'coach-start':if(startCoach(d,b.dataset.mode)){render();window.scrollTo(0,0)}break;
+  case 'coach-rest':if(validRun(d)&&log(d).coach){setlog(d).coach.rest=0;save();render();}break;
+  case 'coach-skip':applySet(d,null);break;
+  case 'coach-end':if(validRun(d)&&log(d).coach&&!log(d).coach.end&&confirm('Seans burada bitsin mi? Tamamlanan setler kalır.')){endCoach(d,setlog(d).coach);save();render();window.scrollTo(0,0);}break;
   case 'toggle':if(!validRun(d)||!CAT[k])return;{const l=setlog(d);if(l.done[k])delete l.done[k];else l.done[k]=true;save();rerender(b,'[data-action="toggle"][data-id="'+k+'"]');break}
   case 'move':if(!validRun(d)||!MOVES[k])return;{const l=setlog(d);if(l.moves[k])delete l.moves[k];else l.moves[k]=true;save();rerender(b,'[data-action="move"]');break}
   case 'pushminus':if(validRun(d)){const l=setlog(d);l.push=Math.max(0,l.push-1);save();rerender(b,'[data-action="pushminus"]')}break;
@@ -292,6 +428,9 @@ document.addEventListener('click',async e=>{
 document.addEventListener('submit',e=>{
  const f=e.target,t=f.dataset.form,d=f.dataset.day;if(!t)return;e.preventDefault();
  if(d&&!validRun(d))return;const a=new FormData(f);
+ if(t==='coachset'){applySet(d,Number(a.get('value')));return}
+ if(t==='coachprefs'){const sh=a.get('shift'),m=a.get('mode');if(!Object.hasOwn(SHIFTS,sh)||!Object.hasOwn(MODES,m)||log(d).coach)return;const l=setlog(d);l.shift=sh;l.coachMode=m;}
+ if(t==='coachweek'){s.weekShift={};for(let i=0;i<7;i++){const sh=a.get('w'+i);if(Object.hasOwn(SHIFTS,sh))s.weekShift[i]=sh}}
  if(t==='push'){const l=setlog(d);l.push=clamp(l.push+(num(a.get('n'),1,500)||0),0,5000)}
  if(t==='voice')setlog(d).voice=num(a.get('minutes'),0,120);
  if(t==='note')setlog(d).note=String(a.get('note')).slice(0,3000);
@@ -307,7 +446,8 @@ document.addEventListener('submit',e=>{
  if(save())notify('Kaydedildi.');rerender(f)
 });
 document.addEventListener('change',async e=>{
- const el=e.target;if(el.id==='restore'){await restore(el.files[0]);el.value=''}
+ const el=e.target;if(el.name==='shift'&&el.form?.dataset.form==='coachprefs'){const l=log(el.form.dataset.day),q=SHIFTS[el.value],pick=$('#coach-suggest');const adv=(s.light||l.tired==='yorgun'||(l.sleep!==null&&l.sleep<6))?'kisa':q.mode;el.form.elements.mode.value=adv;if(pick)pick.textContent='Öneri: '+MODES[adv]+'. İstersen süreni kendin seç.'}
+ if(el.id==='restore'){await restore(el.files[0]);el.value=''}
  if(el.id==='photo-input'){
   const f=el.files[0];if(!f)return;el.value='';
   if(f.size>12*1024*1024||!allowedMedia('photo',f.type)){notify('En fazla 12 MB, standart bir fotoğraf seç.');return}
